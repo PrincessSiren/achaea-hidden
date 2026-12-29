@@ -34,6 +34,9 @@ curing predict recklessness
 so server-side curing treats it without waiting for the diagnose. See
 [Recklessness](#recklessness) below.
 
+Since 0.5.0 it leaves a player's venom alone unless you turn on `hidden pvp`. See
+[Against players](#against-players).
+
 ## Install
 
 In Mudlet, type `mpkg install AchaeaHidden`. Or install `AchaeaHidden.mpackage`
@@ -52,6 +55,7 @@ attached to it is built from that tag. `hidden diag` prints the build stamp
 | `hidden on\|off` | act on the line at all (on by default) |
 | `hidden clear on\|off` | send `clearqueue all` first, or leave the queue alone (on by default) |
 | `hidden send <a;b>` | the commands it sends after that, separated by semicolons |
+| `hidden pvp on\|off` | answer the line when a player's attack brought it, or only a denizen's (off by default) |
 | `hidden gap <seconds>` | how long a repeat of the line is ignored for (2) |
 | `hidden reckless on\|off` | predict recklessness when the prompt after a bite or a bleed reads full (on by default) |
 | `hidden diag` | build stamp, trigger count, where settings are saved |
@@ -89,6 +93,45 @@ and is not written over.
   of 1.00 seconds of equilibrium. It also needs balance, which the scroll
   does not say and the game does: sent off balance it answers "You must
   regain balance first."
+
+## Against players
+
+A diagnose spends equilibrium: a second by the scroll, 1.5 seconds in the
+fight this came from. Against a player that can be the equilibrium a cure
+needs, and `clearqueue all` can remove a cure you had queued. In that fight a
+serpent's bite, with confusion up, set off a diagnose just ahead of a cure
+sent by hand, and the cure landed about a second and a half late.
+
+So the line is left alone when a player's attack brought it, and denizens are
+answered as before, even with players in the room. `hidden pvp on` answers
+players too, which is what every version before 0.5.0 did.
+
+**How it tells.** The attack is printed above the venom line, under the same
+prompt:
+
+```
+<Name> sinks his fangs into your body and you wince in pain.
+You are confused as to the effects of the venom.
+```
+
+The package looks there for a line with a player's name and, after it, "you"
+or "your". The names are the ones GMCP has listed in `Room.Players` and
+`Room.AddPlayer` since the package was loaded. They are kept when somebody
+leaves the list, since a player who hides can still bite. An attack the game
+has wrapped over several lines is read as one.
+
+- The recklessness check still runs on a player's venom, because the
+  prediction spends no balance. `hidden reckless off` turns it off.
+- A player GMCP has not listed since the package was loaded, such as one
+  hidden since before you met, is not recognised, so their venom is still
+  answered.
+- Any line with a player's name and then "you" or "your" counts, whoever is
+  acting: an ally healing you, or your own "You quickly prick <Name> with your
+  dirk." A denizen's venom under that same prompt is not diagnosed.
+- `hidden` counts the lines it left to you.
+
+This has not been run in a live client. The harness drives it with the lines
+above.
 
 ## Recklessness
 

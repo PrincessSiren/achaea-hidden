@@ -60,10 +60,17 @@ on nearly every prompt: the diagnose waits in the balance queue, which that
 script leaves alone, and runs when balance returns, ahead of the attack.
 `hidden send` is there if another setup needs different commands.
 
+Against a player the diagnose can cost more than it tells you: it spends the
+equilibrium a cure may need, and the clear can take a queued cure with it. So
+the line is left alone when a player's attack brought it, unless `hidden pvp
+on` says otherwise. Denizens are still answered. See M.attacker for how the
+two are told apart.
+
   hidden                  what it sends, and how often it has
   hidden on|off           act on the line at all
   hidden clear on|off     send `clearqueue all` first, or leave the queue be
   hidden send <a;b>       the commands after that, separated by semicolons
+  hidden pvp on|off       answer the line when a player's attack brought it
   hidden gap <seconds>    how long a repeat of the line is ignored for
   hidden reckless on|off  predict recklessness when a bite leaves vitals full
   hidden diag             build stamp, trigger count, where settings are saved
@@ -73,7 +80,7 @@ script leaves alone, and runs when balance returns, ahead of the attack.
 AchaeaHidden = AchaeaHidden or {}
 local M = AchaeaHidden
 
-M.VERSION = "0.4.2"
+M.VERSION = "0.5.0"
 M.BUILD = M.BUILD or "source"   -- build.py replaces this
 
 -- Settings, and the only keys a saved file is allowed to bring back. Filtered
@@ -91,6 +98,9 @@ local CONFIG_DEFAULTS = {
   gap     = 2,                          -- seconds in which a repeat is ignored
   -- Predict recklessness when the prompt after the line shows full vitals.
   reckless = true,
+  -- Whether a player's venom is answered with the clear and the diagnose. Off:
+  -- the equilibrium may be what a cure is waiting for.
+  pvp     = false,
 }
 M.CONFIG_DEFAULTS = CONFIG_DEFAULTS
 
@@ -113,6 +123,10 @@ M.state = M.state or {
   known    = false, -- recklessness predicted or reported, and not yet cured
   promptTimer = nil, -- drops a look no prompt answers
   expired  = 0,     -- looks dropped that way
+  players  = {},    -- names GMCP has listed as players, this session
+  struck   = nil,   -- { name, at }: the player's attack in this prompt's text
+  unfinished = nil, -- a wrapped line waiting for the rest of its sentence
+  spared   = 0,     -- lines left alone because a player brought them
   loaded   = "none",
 }
 local S = M.state
@@ -214,6 +228,70 @@ function M.commands()
   -- Nothing to send is nothing sent; a clear alone would only cost the queue.
   if M.config.clear and #out > 0 then table.insert(out, 1, M.CLEAR) end
   return out
+end
+
+-- --------------------------------------------------------------- whose venom
+
+-- How long an attack line is believed when no prompt has cleared it: only
+-- matters where Mudlet marks no prompts (GA forced off).
+M.STRUCK_WAIT = 1
+
+--- Remember the players GMCP names. Room.Players is a list of { name = ... }
+--- and Room.AddPlayer is one of them; a bare string is taken too. Names are
+--- never forgotten during a session: somebody who hides or shrouds leaves the
+--- room's list and can still bite, and a player seen once stays a player.
+local function remember(entry)
+  if type(entry) == "table" then entry = entry.name end
+  if type(entry) == "string" and entry ~= "" then
+    S.players = S.players or {}
+    S.players[entry] = true
+  end
+end
+
+function M.onPlayers()
+  local room = gmcp and gmcp.Room
+  if type(room) ~= "table" then return end
+  if type(room.Players) == "table" then
+    for _, entry in ipairs(room.Players) do remember(entry) end
+  end
+  remember(room.AddPlayer)
+end
+
+--- The player a line shows acting on you, or nil: a known player's name with
+--- "you" or "your" somewhere after it, as in "<Name> sinks his fangs into
+--- your body and you wince in pain." A denizen's bite names no player. Speech
+--- is skipped, since a tell has both words in it.
+function M.attacker(text)
+  if type(text) ~= "string" or text:find('"', 1, true) then return nil end
+  local name
+  for word in text:gmatch("%a+") do
+    if name and (word == "you" or word == "your") then return name end
+    if not name and S.players and S.players[word] then name = word end
+  end
+  return nil
+end
+
+--- Every line of game text, while `pvp` is off. With the game's own wrapping
+--- on (CONFIG SCREENWIDTH) a long attack arrives as several lines, the name on
+--- one and "you" on the next, so a line that does not end its sentence is
+--- joined to the one after it.
+function M.onText(text)
+  if M.config.pvp or type(text) ~= "string" then return end
+  if S.unfinished then text = S.unfinished .. " " .. text end
+  S.unfinished = not text:find("[%.!%?\"]%s*$") and text or nil
+  local name = M.attacker(text)
+  if name then S.struck = { name = name, at = M.now() } end
+end
+
+--- A prompt ends the text an attack and its venom line share.
+local function forgetAttack()
+  S.struck, S.unfinished = nil, nil
+end
+
+--- Whether a player's attack is in the text since the last prompt, which is
+--- where the attack that brought a venom line is printed.
+function M.byPlayer()
+  return S.struck ~= nil and M.now() - S.struck.at <= M.STRUCK_WAIT
 end
 
 -- ----------------------------------------------------------------- recklessness
@@ -351,6 +429,12 @@ function M.onLine(text)
   -- Watched on every line, inside the gap too: of two bites in one breath,
   -- the second may be the one that brought recklessness.
   M.watch("bite")
+  -- Before the gap is touched, so a player's bite does not hold off the
+  -- answer to a denizen's. The look above stays: it spends no balance.
+  if not M.config.pvp and M.byPlayer() then
+    S.spared = (S.spared or 0) + 1
+    return false
+  end
   -- Two bites in one breath want one diagnose, not two fighting over the queue.
   local now = M.now()
   if S.last and now - S.last < (tonumber(M.config.gap) or 0) then return false end
@@ -385,7 +469,9 @@ function M.statusLine()
   local commands = M.commands()
   return "status: " .. (M.config.enabled and "ON" or "OFF") .. ", sends " ..
          (#commands > 0 and table.concat(commands, ", ") or "nothing") ..
+         (M.config.pvp and "" or " except on a player's venom") ..
          " - line seen " .. S.seen .. ", acted on " .. S.sent ..
+         ", left to you " .. (S.spared or 0) ..
          "; recklessness " .. (M.config.reckless and "predicted on full vitals" or "not predicted") ..
          " (" .. (S.predicted or 0) .. " so far)"
 end
@@ -418,6 +504,14 @@ function M.setReckless(on)
   return M.config.reckless
 end
 
+function M.setPvp(on)
+  M.config.pvp = on and true or false
+  forgetAttack()
+  M.save()
+  log(M.statusLine())
+  return M.config.pvp
+end
+
 function M.setSend(text)
   M.config.send = tostring(text or "")
   M.save()
@@ -448,7 +542,11 @@ function M.diag()
   echo("  pattern:   " .. M.PATTERN .. "\n")
   echo("  bleeding:  " .. M.BLEED_PATTERN .. " (over " .. M.BLEED_MIN .. ")\n")
   echo("  gap:       " .. tostring(M.config.gap) .. "s\n")
-  echo("  triggers:  " .. #S.triggers .. " (2 is right; more means a second copy)\n")
+  echo("  triggers:  " .. #S.triggers .. " (4 is right; more means a second copy)\n")
+  local players = 0
+  for _ in pairs(S.players or {}) do players = players + 1 end
+  echo("  pvp:       " .. (M.config.pvp and "answered" or "left alone") ..
+       "; " .. players .. " player names known\n")
   echo("  reckless:  " .. (S.known and "predicted or reported, not yet cured" or "not known") ..
        (S.prompt and "; checking the next prompt" or "") .. "\n")
   echo("  dropped:   " .. (S.expired or 0) .. " looks no prompt answered in " ..
@@ -465,6 +563,7 @@ M.PACKAGE = "AchaeaHidden"
 function M.stop()
   for _, id in ipairs(S.triggers) do pcall(killTrigger, id) end
   S.triggers = {}
+  forgetAttack()
   unwatch()
   -- `or {}`: the state table outlives a recompile, so one made by a version
   -- that kept no handlers has no such key.
@@ -492,6 +591,8 @@ function M.start()
   S.triggers = {
     tempRegexTrigger(M.PATTERN, function() M.onLine(line) end),
     tempRegexTrigger(M.BLEED_PATTERN, function() M.onBleed(matches[2]) end),
+    tempRegexTrigger("^.", function() M.onText(line) end),
+    tempPromptTrigger(function() forgetAttack() end),
   }
   S.handlers = {
     registerAnonymousEventHandler("sysUninstall", M.onUninstall),
@@ -500,7 +601,11 @@ function M.start()
     registerAnonymousEventHandler("gmcp.Char.Afflictions.Remove", function() M.onAffRemove() end),
     registerAnonymousEventHandler("gmcp.Char.Afflictions.List", function() M.onAffList() end),
     registerAnonymousEventHandler("gmcp.Char.Name", function() M.onLogin() end),
+    registerAnonymousEventHandler("gmcp.Room.Players", function() M.onPlayers() end),
+    registerAnonymousEventHandler("gmcp.Room.AddPlayer", function() M.onPlayers() end),
   }
+  -- Whoever was already in the room when the package was installed.
+  M.onPlayers()
   return true
 end
 
