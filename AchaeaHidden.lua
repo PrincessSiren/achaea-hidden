@@ -63,7 +63,7 @@ script leaves alone, and runs when balance returns, ahead of the attack.
 Against a player the diagnose can cost more than it tells you: it spends the
 equilibrium a cure may need, and the clear can take a queued cure with it. So
 the line is left alone when a player's attack brought it, unless `hidden pvp
-on` says otherwise. Denizens are always answered. See M.byPlayer for how the
+on` says otherwise. Denizens are still answered. See M.attacker for how the
 two are told apart.
 
   hidden                  what it sends, and how often it has
@@ -125,6 +125,7 @@ M.state = M.state or {
   expired  = 0,     -- looks dropped that way
   players  = {},    -- names GMCP has listed as players, this session
   struck   = nil,   -- { name, at }: the player's attack in this prompt's text
+  unfinished = nil, -- a wrapped line waiting for the rest of its sentence
   spared   = 0,     -- lines left alone because a player brought them
   loaded   = "none",
 }
@@ -270,11 +271,21 @@ function M.attacker(text)
   return nil
 end
 
---- Every line of game text, while `pvp` is off.
+--- Every line of game text, while `pvp` is off. With the game's own wrapping
+--- on (CONFIG SCREENWIDTH) a long attack arrives as several lines, the name on
+--- one and "you" on the next, so a line that does not end its sentence is
+--- joined to the one after it.
 function M.onText(text)
-  if M.config.pvp then return end
+  if M.config.pvp or type(text) ~= "string" then return end
+  if S.unfinished then text = S.unfinished .. " " .. text end
+  S.unfinished = not text:find("[%.!%?\"]%s*$") and text or nil
   local name = M.attacker(text)
   if name then S.struck = { name = name, at = M.now() } end
+end
+
+--- A prompt ends the text an attack and its venom line share.
+local function forgetAttack()
+  S.struck, S.unfinished = nil, nil
 end
 
 --- Whether a player's attack is in the text since the last prompt, which is
@@ -495,7 +506,7 @@ end
 
 function M.setPvp(on)
   M.config.pvp = on and true or false
-  S.struck = nil
+  forgetAttack()
   M.save()
   log(M.statusLine())
   return M.config.pvp
@@ -552,7 +563,7 @@ M.PACKAGE = "AchaeaHidden"
 function M.stop()
   for _, id in ipairs(S.triggers) do pcall(killTrigger, id) end
   S.triggers = {}
-  S.struck = nil
+  forgetAttack()
   unwatch()
   -- `or {}`: the state table outlives a recompile, so one made by a version
   -- that kept no handlers has no such key.
@@ -581,7 +592,7 @@ function M.start()
     tempRegexTrigger(M.PATTERN, function() M.onLine(line) end),
     tempRegexTrigger(M.BLEED_PATTERN, function() M.onBleed(matches[2]) end),
     tempRegexTrigger("^.", function() M.onText(line) end),
-    tempPromptTrigger(function() S.struck = nil end),
+    tempPromptTrigger(function() forgetAttack() end),
   }
   S.handlers = {
     registerAnonymousEventHandler("sysUninstall", M.onUninstall),

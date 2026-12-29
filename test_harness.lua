@@ -623,6 +623,24 @@ game("With fluid grace, Somebody snaps his wrist, bringing a whip back to crack 
      "Health lost: 300 (poison).", VENOM_LINE)
 assert(#SENT == 0, "the name need not come first, nor the attack be the line just above")
 
+fresh()
+game("Somebody sinks his fangs into your body.", VENOM_LINE)
+assert(#SENT == 0, "\"your\" is enough")
+-- Wrapped by the game, as captured, with the name changed.
+fresh()
+game("With fluid grace, Somebody snaps his wrist, bringing an old braided leather lash back to crack viciously",
+     "into you.", VENOM_LINE)
+assert(#SENT == 0, "an attack wrapped over two lines is one attack")
+fresh()
+game("Lunging forward with long, flashing claws extended, Ally tears into an infested",
+     "  Vertani ruthlessly.", SPIDER_BITE, VENOM_LINE)
+assert(#SENT == 2, "and a wrapped sentence ends at its full stop")
+fresh()
+game("Lunging forward with long, flashing claws extended, Ally tears into an infested")
+prompt(vitals(3599, 4994))
+game(SPIDER_BITE, VENOM_LINE)
+assert(#SENT == 2, "or at the prompt")
+
 -- Someone who hides leaves the list and is still a player; an arrival is one.
 gmcp.Room = { Players = {} }
 raise("gmcp.Room.Players")
@@ -648,7 +666,7 @@ assert(#SENT == 2, "an attack no prompt cleared does not last")
 -- A state table from 0.4.2 has none of the new keys.
 M.state.players, M.state.struck, M.state.spared = nil, nil, nil
 assert(M.attacker(PLAYER_BITE) == nil and M.byPlayer() == false)
-raise("gmcp.Room.AddPlayer")
+M.start()   -- reads whoever GMCP already listed, with no new frame
 fresh()
 game("Newcomer quickly pricks you with his dirk.", VENOM_LINE)
 assert(#SENT == 0 and M.state.spared == 1, "a recompile over 0.4.2's state counts from one")

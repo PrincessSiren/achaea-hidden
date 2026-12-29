@@ -116,15 +116,18 @@ You are confused as to the effects of the venom.
 
 The package looks there for a line with a player's name and, after it, "you"
 or "your". The names are the ones GMCP has listed in `Room.Players` and
-`Room.AddPlayer` since the profile opened. They are kept when somebody leaves
-the list, since a player who hides can still bite.
+`Room.AddPlayer` since the package was loaded. They are kept when somebody
+leaves the list, since a player who hides can still bite. An attack the game
+has wrapped over several lines is read as one.
 
 - The recklessness check still runs on a player's venom, because the
   prediction spends no balance. `hidden reckless off` turns it off.
-- A player GMCP has never listed, hidden since before you met, is not
-  recognised, so their venom is still answered.
-- An ally who does something to you under the same prompt as a denizen's bite
-  makes that bite read as a player's, and it is not diagnosed.
+- A player GMCP has not listed since the package was loaded, such as one
+  hidden since before you met, is not recognised, so their venom is still
+  answered.
+- Any line with a player's name and then "you" or "your" counts, whoever is
+  acting: an ally healing you, or your own "You quickly prick <Name> with your
+  dirk." A denizen's venom under that same prompt is not diagnosed.
 - `hidden` counts the lines it left to you.
 
 This has not been run in a live client. The harness drives it with the lines
