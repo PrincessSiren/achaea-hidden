@@ -656,12 +656,62 @@ fresh()
 game("Stranger quickly pricks you with his dirk.", VENOM_LINE)
 assert(#SENT == 2, "a name GMCP never gave is answered")
 
--- No prompts marked: an old attack stops counting by itself.
+-- An ally's friendly line, then a denizen's bite: the last to act decides.
+local function items(kind, frame)
+  gmcp.Char.Items = { [kind] = frame }
+  raise("gmcp.Char.Items." .. kind)
+end
+local EMOTE = "Ally gives you a compassionate hug."
 fresh()
+game(EMOTE, SPIDER_BITE, VENOM_LINE)
+assert(#SENT == 0, "a denizen GMCP has not listed cannot be told from other text")
+items("List", { location = "room", items = {
+  { id = "1", name = "a vampire spider", attrib = "m" }, { id = "2", name = "a rat", attrib = "" } } })
+fresh()
+game(EMOTE, SPIDER_BITE, "Health lost: 444 (poison).", VENOM_LINE)
+assert(#SENT == 2, "a listed denizen's bite after an ally's emote is diagnosed")
+fresh()
+game(EMOTE, "A vampire spider launches at", "  you, sinking his fangs into your flesh.", VENOM_LINE)
+assert(#SENT == 2, "wrapped or not")
+fresh()
+game(SPIDER_BITE, PLAYER_BITE, VENOM_LINE)
+assert(#SENT == 0, "a player's bite after the denizen's is the player's")
+fresh()
+game("Somebody quickly pricks you with his dirk.", "The idea of eating or drinking is repulsive to you.",
+     "Striking like a snake, Somebody follows the first attack with another.", VENOM_LINE)
+assert(#SENT == 0, "an affliction's own line between two stabs is nobody's attack")
+fresh()
+game(PLAYER_BITE, "You slash a vampire spider with your sword.", VENOM_LINE)
+assert(#SENT == 0, "your own attack on a denizen does not make a player's bite the denizen's")
+items("List", { location = "inv", items = { { id = "3", name = "a pet", attrib = "m" } } })
+assert(M.denizenAttack(SPIDER_BITE), "an inventory list does not replace the room's")
+assert(not M.denizenAttack("A rat bites you."), "a thing that is not a denizen is not one")
+items("Add", { location = "room", item = { id = "4", name = "a huge rat", attrib = "m" } })
+assert(M.denizenAttack("Hissing with rage, a huge rat swipes a claw across your knees."), "an arrival is added")
+assert(not M.denizenAttack('A huge rat says to you, "Squeak."'), "speech is not an attack")
+items("List", { location = "room", items = {} })
+assert(not M.denizenAttack(SPIDER_BITE), "the next room starts afresh")
+
+-- A slow line: the attack is remembered until its prompt, however late.
+fresh()
+game(PLAYER_BITE)
+clock = clock + 30
+game(VENOM_LINE)
+assert(#SENT == 0, "lag between the attack and the venom does not send a diagnose")
+-- No prompts marked since login: an old attack stops counting by itself, and
+-- text that never ends a sentence does not pile up.
+fresh()
+raise("gmcp.Char.Name")
 game(PLAYER_BITE)
 clock = clock + M.STRUCK_WAIT + 0.1
 game(SPIDER_BITE, VENOM_LINE)
 assert(#SENT == 2, "an attack no prompt cleared does not last")
+for _ = 1, 200 do game("[ ]--[ ]--[ ]--[ ]") end
+assert(#M.state.unfinished.text < M.JOIN_MAX, "joined text is limited")
+game("Ally looks around at the")
+clock = clock + M.STRUCK_WAIT + 0.1
+game("spider near you.")
+assert(not M.byPlayer(), "and an old line is not joined to a new one")
 
 -- A state table from 0.4.2 has none of the new keys.
 M.state.players, M.state.struck, M.state.spared = nil, nil, nil
@@ -700,6 +750,20 @@ M.start()
 assert(liveTriggers() == 3, "start brings them back, as an upgrade does")
 M.stop()
 assert(liveTriggers() == 0, "stop removes it")
+
+-- ---- a switch says what it was set to, before the package's own status ----
+M.setEnabled(true)
+for name, set in pairs({ clear = M.setClear, reckless = M.setReckless, pvp = M.setPvp }) do
+  local was = M.config[name]
+  for _, on in ipairs({ true, false }) do
+    ECHOED = {}
+    assert(set(on) == on and #ECHOED == 2, name .. " prints two lines")
+    assert(ECHOED[1]:find(name .. ": " .. (on and "ON" or "OFF") .. ", ", 1, true),
+           name .. " says its own setting first")
+    assert(ECHOED[2]:find("status: ON", 1, true), "then the package's")
+  end
+  set(was)
+end
 
 -- ---- a save that fails says so --------------------------------------------
 SAVE_FAILS, SAVED, ECHOED = true, nil, {}

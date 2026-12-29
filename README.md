@@ -118,7 +118,9 @@ The package looks there for a line with a player's name and, after it, "you"
 or "your". The names are the ones GMCP has listed in `Room.Players` and
 `Room.AddPlayer` since the package was loaded. They are kept when somebody
 leaves the list, since a player who hides can still bite. An attack the game
-has wrapped over several lines is read as one.
+has wrapped over several lines is read as one. If a denizen in the room
+(`Char.Items`) acts on you after the player does, the venom is the denizen's:
+the last one to act decides.
 
 - The recklessness check still runs on a player's venom, because the
   prediction spends no balance. `hidden reckless off` turns it off.
@@ -127,7 +129,8 @@ has wrapped over several lines is read as one.
   answered.
 - Any line with a player's name and then "you" or "your" counts, whoever is
   acting: an ally healing you, or your own "You quickly prick <Name> with your
-  dirk." A denizen's venom under that same prompt is not diagnosed.
+  dirk." A denizen's bite printed after it still counts as the denizen's, but
+  only if GMCP listed that denizen in the room and the line names it.
 - `hidden` counts the lines it left to you.
 
 This has not been run in a live client. The harness drives it with the lines
