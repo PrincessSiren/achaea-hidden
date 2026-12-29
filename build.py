@@ -26,8 +26,8 @@ can be read in Mudlet's Editor, and ALIASES as the single source of truth for
 both the XML and the AchaeaHidden.COMMANDS table appended to the Lua, so the
 in-game help cannot drift from what is installed.
 
-The two triggers are not declared here. They are created at runtime with
-tempRegexTrigger, from the patterns in the .lua, so there is one copy of each.
+The triggers are not declared here. They are created at runtime by M.start,
+from the patterns in the .lua, so there is one copy of each.
 """
 
 from __future__ import annotations
@@ -53,7 +53,7 @@ HELP_URL = SOURCE_URL
 # repository requires and its validator greps for. A constant rather than
 # today's date, because both build artefacts are byte-reproducible. Move it
 # when the version moves.
-CREATED = "2026-10-02"
+CREATED = "2026-12-28"
 LUA = HERE / "AchaeaHidden.lua"
 XML = HERE / "AchaeaHidden.xml"
 MPACKAGE = HERE / "AchaeaHidden.mpackage"
@@ -88,6 +88,13 @@ ALIASES: list[tuple[str, str, str, str, str]] = [
         'AchaeaHidden.setClear(matches[2] == "on")',
         "hidden clear on|off",
         "send clearqueue all before the rest, or leave the queue alone",
+    ),
+    (
+        "pvp",
+        r"^hidden\s+pvp\s+(on|off)$",
+        'AchaeaHidden.setPvp(matches[2] == "on")',
+        "hidden pvp on|off",
+        "answer the line when a player's attack brought it, or only a denizen's",
     ),
     (
         "send",
@@ -212,6 +219,10 @@ hidden send queue add bal diagnose
 
 `hidden` is the full command list. What it sends is a setting, so it can be
 changed without rebuilding anything.
+
+It answers denizens and leaves the line alone when a player's attack brought it,
+since the equilibrium a diagnose spends may be what a cure is waiting for.
+`hidden pvp on` answers players too.
 
 It also predicts recklessness. Recklessness makes your prompt read full health
 and mana whatever you really have, so when the prompt after that venom line,

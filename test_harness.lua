@@ -58,8 +58,9 @@ function tempRegexTrigger(re, fn)
   TRIGGERS[seq] = { re = re, fn = fn }
   return seq
 end
--- Prompt triggers are kept apart: they come and go with each bite, and the
--- counts below are of the two that live as long as the package does.
+-- Prompt triggers are kept apart: the one-shot ones come and go with each
+-- bite, and pendingPrompts counts only those. The one with no expiry lives as
+-- long as the package does.
 local PROMPTS = {}
 function tempPromptTrigger(fn, expiry)
   seq = seq + 1
@@ -83,7 +84,12 @@ local function pendingTimers()
 end
 local function pendingPrompts()
   local n = 0
-  for _ in pairs(PROMPTS) do n = n + 1 end
+  for _, p in pairs(PROMPTS) do if p.expiry then n = n + 1 end end
+  return n
+end
+local function standingPrompts()
+  local n = 0
+  for _, p in pairs(PROMPTS) do if not p.expiry then n = n + 1 end end
   return n
 end
 local HANDLERS = {}
@@ -178,7 +184,8 @@ local captured = {
   "You have recovered balance on all limbs.",
 }
 assert(M.LINE == VENOM_LINE, "the package watches for the captured line")
-assert(#M.state.triggers == 2 and liveTriggers() == 2, "two triggers: the venom line, and bleeding")
+assert(#M.state.triggers == 4 and liveTriggers() == 3 and standingPrompts() == 1,
+       "four triggers: the venom line, bleeding, every line, and the prompt")
 local trigger = TRIGGERS[M.state.triggers[1]]
 assert(trigger.re == M.PATTERN, "the venom line's trigger is the first")
 local pattern = pcreToLua(trigger.re)
@@ -309,7 +316,7 @@ local function prompt(v)
   if v then frame(v) end
   local fired = 0
   for id, p in pairs(PROMPTS) do
-    fired = fired + 1
+    if p.expiry then fired = fired + 1 end
     if p.expiry == 1 then PROMPTS[id] = nil end
     p.fn()
   end
@@ -560,31 +567,119 @@ assert(M.state.known == true, "a List without it does not forget a prediction")
 raise("gmcp.Char.Name")
 assert(M.state.known == false, "a login starts with nothing predicted")
 M.start()
+
+-- ---- a player's venom, with `pvp` off -------------------------------------
+-- The bite is a captured line with the name changed.
+local PLAYER_BITE = "Somebody sinks his fangs into your body and you wince in pain."
+local SPIDER_BITE = "A vampire spider launches at you, sinking his fangs into your flesh."
+-- Every line goes through the live triggers in the order they were made.
+local function game(...)
+  for _, text in ipairs({ ... }) do
+    line = text
+    for i = 1, 3 do
+      local t = TRIGGERS[M.state.triggers[i]]
+      if i == 3 or text:find(pcreToLua(t.re)) then t.fn() end
+    end
+  end
+end
+local function fresh()
+  prompt(vitals(3599, 4994))
+  clock = clock + 5
+  SENT, ECHOED = {}, {}
+end
+assert(M.CONFIG_DEFAULTS.pvp == false and M.config.pvp == false,
+       "a player's venom is left alone by default, and after an upgrade from a file with no such key")
+M.setPvp(true)
+gmcp.Room = { Players = { { name = "Somebody", fullname = "Somebody" }, { name = "Ally" } } }
+raise("gmcp.Room.Players")
+fresh()
+game(PLAYER_BITE, VENOM_LINE)
+assert(#SENT == 2, "on, a player's venom is diagnosed as ever")
+
+fresh()
+M.setPvp(false)
+assert(SAVED.pvp == false, "the switch is saved")
+assert(M.statusLine():find("except on a player's venom", 1, true), "and the status line says so")
+local spared = M.state.spared
+game(PLAYER_BITE, VENOM_LINE)
+assert(#SENT == 0 and M.state.spared == spared + 1, "off, a player's venom sends nothing and is counted")
+assert(pendingPrompts() == 1, "but recklessness is still looked for")
+prompt(vitals(4060, 4994))
+assert(#SENT == 1 and SENT[1] == M.RECKLESS, "and predicted")
+affs("Remove", { "recklessness" })
+
+-- A denizen straight after, inside the gap: the player's bite did not use it.
+SENT = {}
+game(SPIDER_BITE, "Health lost: 444 (poison).", VENOM_LINE)
+assert(#SENT == 2, "the next prompt's denizen is answered, with players in the room")
+fresh()
+game("Ally has scored a CRITICAL hit!", "Ally slices into a vampire spider.", SPIDER_BITE, VENOM_LINE)
+assert(#SENT == 2, "an ally hitting the denizen is not hitting you")
+fresh()
+game('Ally tells you, "Watch your back."', SPIDER_BITE, VENOM_LINE)
+assert(#SENT == 2, "nor is an ally talking to you")
+fresh()
+game("With fluid grace, Somebody snaps his wrist, bringing a whip back to crack viciously into you.",
+     "Health lost: 300 (poison).", VENOM_LINE)
+assert(#SENT == 0, "the name need not come first, nor the attack be the line just above")
+
+-- Someone who hides leaves the list and is still a player; an arrival is one.
+gmcp.Room = { Players = {} }
+raise("gmcp.Room.Players")
+fresh()
+game(PLAYER_BITE, VENOM_LINE)
+assert(#SENT == 0, "a player who left the room's list is still known")
+gmcp.Room = { AddPlayer = { name = "Newcomer" } }
+raise("gmcp.Room.AddPlayer")
+fresh()
+game("Newcomer quickly pricks you with his dirk.", VENOM_LINE)
+assert(#SENT == 0, "an arrival is known too")
+fresh()
+game("Stranger quickly pricks you with his dirk.", VENOM_LINE)
+assert(#SENT == 2, "a name GMCP never gave is answered")
+
+-- No prompts marked: an old attack stops counting by itself.
+fresh()
+game(PLAYER_BITE)
+clock = clock + M.STRUCK_WAIT + 0.1
+game(SPIDER_BITE, VENOM_LINE)
+assert(#SENT == 2, "an attack no prompt cleared does not last")
+
+-- A state table from 0.4.2 has none of the new keys.
+M.state.players, M.state.struck, M.state.spared = nil, nil, nil
+assert(M.attacker(PLAYER_BITE) == nil and M.byPlayer() == false)
+raise("gmcp.Room.AddPlayer")
+fresh()
+game("Newcomer quickly pricks you with his dirk.", VENOM_LINE)
+assert(#SENT == 0 and M.state.spared == 1, "a recompile over 0.4.2's state counts from one")
+assert(M.attacker(nil) == nil, "safe on anything")
+M.diag()
+prompt(vitals(3599, 4994))
 gmcp, matches = nil, nil
 
 -- ---- a recompile leaves one trigger ---------------------------------------
 load()
-assert(liveTriggers() == 2, "recompiling must not leave a second copy sending twice")
+assert(liveTriggers() == 3 and standingPrompts() == 1, "recompiling must not leave a second copy sending twice")
 assert(raise("sysUninstall", "SomethingElse") == 1,
        "and one uninstall handler, not one per load")
 
 -- ---- removing the package stops it ----------------------------------------
 -- Mudlet removes the aliases and the script and leaves a temp trigger alone,
 -- so without this the package goes on clearing the queue with no `hidden off`.
-assert(liveTriggers() == 2, "somebody else's package being removed changes nothing")
+assert(liveTriggers() == 3, "somebody else's package being removed changes nothing")
 do
   local src = assert(io.open(HERE .. "/build.py")):read("*a")
   assert(src:match('PACKAGE_NAME = "([^"]+)"') == M.PACKAGE,
          "the name the event is checked against is the one the package is built under")
 end
 raise("sysUninstall", M.PACKAGE)
-assert(liveTriggers() == 0, "removing this package kills both triggers")
+assert(liveTriggers() == 0 and standingPrompts() == 0, "removing this package kills every trigger")
 assert(raise("sysUninstall", M.PACKAGE) == 0, "and the handler that did it")
 -- A state table made by 0.3.0 has no handlers key; stop must not mind.
 M.state.handlers = nil
 M.stop()
 M.start()
-assert(liveTriggers() == 2, "start brings them back, as an upgrade does")
+assert(liveTriggers() == 3, "start brings them back, as an upgrade does")
 M.stop()
 assert(liveTriggers() == 0, "stop removes it")
 
