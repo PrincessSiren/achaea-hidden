@@ -63,7 +63,7 @@ script leaves alone, and runs when balance returns, ahead of the attack.
 Against a player the diagnose can cost more than it tells you: it spends the
 equilibrium a cure may need, and the clear can take a queued cure with it. So
 the line is left alone when a player's attack brought it, unless `hidden pvp
-on` says otherwise. Denizens are still answered. See M.attacker for how the
+on` says otherwise. Denizens are still answered. See M.onText for how the
 two are told apart.
 
   hidden                  what it sends, and how often it has
@@ -80,7 +80,7 @@ two are told apart.
 AchaeaHidden = AchaeaHidden or {}
 local M = AchaeaHidden
 
-M.VERSION = "0.5.0"
+M.VERSION = "0.5.1"
 M.BUILD = M.BUILD or "source"   -- build.py replaces this
 
 -- Settings, and the only keys a saved file is allowed to bring back. Filtered
@@ -124,8 +124,11 @@ M.state = M.state or {
   promptTimer = nil, -- drops a look no prompt answers
   expired  = 0,     -- looks dropped that way
   players  = {},    -- names GMCP has listed as players, this session
+  denizens = {},    -- names GMCP has listed as denizens in this room, lower case
+  departed = nil,   -- the last room's, until a prompt
   struck   = nil,   -- { name, at }: the player's attack in this prompt's text
-  unfinished = nil, -- a wrapped line waiting for the rest of its sentence
+  prompted = nil,   -- a prompt has been marked since login
+  unfinished = nil, -- { text, at }: a wrapped line waiting for the rest of its sentence
   spared   = 0,     -- lines left alone because a player brought them
   loaded   = "none",
 }
@@ -232,9 +235,21 @@ end
 
 -- --------------------------------------------------------------- whose venom
 
--- How long an attack line is believed when no prompt has cleared it: only
--- matters where Mudlet marks no prompts (GA forced off).
+-- How long an attack line is believed in a profile where no prompt has been
+-- marked since login (GA forced off).
 M.STRUCK_WAIT = 1
+-- And where they have been: the prompt ends it, and this only covers GA being
+-- turned off part way. Long, since on a slow line the venom can arrive well
+-- after the attack.
+M.LAG_WAIT = 30
+-- The most text a wrapped sentence is joined into. The longest attack captured
+-- is well under half of it; maps and status rows, which never end a sentence,
+-- would otherwise pile up where no prompt clears them.
+M.JOIN_MAX = 400
+
+local function current(at)
+  return M.now() - at <= (S.prompted and M.LAG_WAIT or M.STRUCK_WAIT)
+end
 
 --- Remember the players GMCP names. Room.Players is a list of { name = ... }
 --- and Room.AddPlayer is one of them; a bare string is taken too. Names are
@@ -257,6 +272,63 @@ function M.onPlayers()
   remember(room.AddPlayer)
 end
 
+--- The denizens in the room, from GMCP Char.Items: `m` in an item's attrib
+--- marks one. The same frames carry inventory and containers, so the location
+--- is checked. None is dropped when GMCP takes it away, and the last room's
+--- are kept until a prompt, since GMCP is read ahead of the text it came with:
+--- a bite can be printed after the frame that says you have left.
+local function addDenizen(item)
+  if type(item) == "table" and type(item.name) == "string" and item.name ~= ""
+     and tostring(item.attrib or ""):find("m", 1, true) then
+    S.denizens = S.denizens or {}
+    S.denizens[item.name:lower()] = true
+  end
+end
+
+local function roomFrame(kind)
+  local items = gmcp and gmcp.Char and gmcp.Char.Items
+  local frame = type(items) == "table" and items[kind]
+  return type(frame) == "table" and frame.location == "room" and frame or nil
+end
+
+function M.onItemsList()
+  local frame = roomFrame("List")
+  if not frame then return end
+  S.departed, S.denizens = S.denizens, {}
+  for _, item in ipairs(type(frame.items) == "table" and frame.items or {}) do
+    addDenizen(item)
+  end
+end
+
+function M.onItemsAdd()
+  local frame = roomFrame("Add")
+  if frame then addDenizen(frame.item) end
+end
+
+--- Whether a line shows a denizen in the room acting on you: its name, then
+--- "you" or "your", as in "A vampire spider launches at you". A line that
+--- opens with "You" is your own doing and never counts.
+function M.denizenAttack(text)
+  if text:find('"', 1, true) then return false end
+  text = text:lower():gsub("%s+", " ")
+  if text:find("^ ?you%f[%A]") then return false end
+  for _, names in ipairs({ S.denizens or {}, S.departed or {} }) do
+    for name in pairs(names) do
+      local from, stop = text:find(name, 1, true)
+      -- Whole words only: "a rat" is not in "Sara rattles your cage."
+      while from and (text:sub(from - 1, from - 1):find("%a")
+                      or text:sub(stop + 1, stop + 1):find("%a")) do
+        from, stop = text:find(name, from + 1, true)
+      end
+      if from and (text:find("%f[%a]you%f[%A]", stop + 1)
+                   or text:find("%f[%a]your%f[%A]", stop + 1)) then
+        return true
+      end
+    end
+  end
+  return false
+end
+
 --- The player a line shows acting on you, or nil: a known player's name with
 --- "you" or "your" somewhere after it, as in "<Name> sinks his fangs into
 --- your body and you wince in pain." A denizen's bite names no player. Speech
@@ -271,16 +343,39 @@ function M.attacker(text)
   return nil
 end
 
---- Every line of game text, while `pvp` is off. With the game's own wrapping
---- on (CONFIG SCREENWIDTH) a long attack arrives as several lines, the name on
---- one and "you" on the next, so a line that does not end its sentence is
---- joined to the one after it.
+--- Who a line shows acting on you: "player", "denizen" or nil, and the
+--- player's name.
+local function actor(text)
+  local name = M.attacker(text)
+  if name then return "player", name end
+  return M.denizenAttack(text) and "denizen" or nil
+end
+
+--- Every line of game text, while `pvp` is off. The last one to act on you
+--- before the venom line is the one that brought it, so a denizen's bite
+--- takes the place of an ally's line above it.
+---
+--- With the game's own wrapping on (CONFIG SCREENWIDTH) a long attack arrives
+--- as several lines, the name on one and "you" on the next. So a line that
+--- names nobody acting on you is read again joined to the unfinished one
+--- before it. A line on its own comes first: another package can append text
+--- after a full stop, and then the line only looks unfinished. For the same
+--- reason a closing bracket ends a line, and "You" always starts one.
 function M.onText(text)
   if M.config.pvp or type(text) ~= "string" then return end
-  if S.unfinished then text = S.unfinished .. " " .. text end
-  S.unfinished = not text:find("[%.!%?\"]%s*$") and text or nil
-  local name = M.attacker(text)
-  if name then S.struck = { name = name, at = M.now() } end
+  local who, name = actor(text)
+  local part = S.unfinished
+  if not who and part and current(part.at) and not text:find("^%s*You%f[%A]") then
+    text = (part.text .. " " .. text):sub(-M.JOIN_MAX)
+    who, name = actor(text)
+  end
+  if who == "player" then
+    S.struck = { name = name, at = M.now() }
+  elseif who == "denizen" then
+    S.struck = nil
+  end
+  S.unfinished = not who and not text:find("[%.!%?\"%)%]]%s*$")
+                 and { text = text, at = M.now() } or nil
 end
 
 --- A prompt ends the text an attack and its venom line share.
@@ -288,10 +383,15 @@ local function forgetAttack()
   S.struck, S.unfinished = nil, nil
 end
 
---- Whether a player's attack is in the text since the last prompt, which is
---- where the attack that brought a venom line is printed.
+function M.onPromptLine()
+  S.prompted, S.departed = true, nil
+  forgetAttack()
+end
+
+--- Whether the last attack on you since the prompt was a player's. The attack
+--- that brought a venom line is printed above it, under the same prompt.
 function M.byPlayer()
-  return S.struck ~= nil and M.now() - S.struck.at <= M.STRUCK_WAIT
+  return S.struck ~= nil and current(S.struck.at)
 end
 
 -- ----------------------------------------------------------------- recklessness
@@ -411,9 +511,11 @@ function M.onAffList()
   if a and names(a.List, "recklessness") then S.known = true end
 end
 
---- A new login starts with nothing predicted.
+--- A new login starts with nothing predicted, and no prompt seen yet.
 function M.onLogin()
   S.known = false
+  S.prompted = nil
+  forgetAttack()
 end
 
 function M.onAffRemove()
@@ -483,6 +585,13 @@ function M.report()
   end
 end
 
+--- What a switch was just set to, ahead of the status line: that opens with
+--- the whole package's ON, which on its own reads as the answer to `off`.
+local function confirm(name, on, means)
+  log(name .. ": " .. (on and "ON" or "OFF") .. ", " .. means)
+  log(M.statusLine())
+end
+
 function M.setEnabled(on)
   M.config.enabled = on and true or false
   M.save()
@@ -493,14 +602,16 @@ end
 function M.setClear(on)
   M.config.clear = on and true or false
   M.save()
-  log(M.statusLine())
+  confirm("clear", M.config.clear, M.config.clear
+          and M.CLEAR .. " goes out before the rest" or "the queue is left alone")
   return M.config.clear
 end
 
 function M.setReckless(on)
   M.config.reckless = on and true or false
   M.save()
-  log(M.statusLine())
+  confirm("reckless", M.config.reckless, M.config.reckless
+          and "recklessness is predicted on full vitals" or "recklessness is not predicted")
   return M.config.reckless
 end
 
@@ -508,7 +619,8 @@ function M.setPvp(on)
   M.config.pvp = on and true or false
   forgetAttack()
   M.save()
-  log(M.statusLine())
+  confirm("pvp", M.config.pvp, M.config.pvp
+          and "a player's venom is answered too" or "a player's venom is left alone")
   return M.config.pvp
 end
 
@@ -592,7 +704,7 @@ function M.start()
     tempRegexTrigger(M.PATTERN, function() M.onLine(line) end),
     tempRegexTrigger(M.BLEED_PATTERN, function() M.onBleed(matches[2]) end),
     tempRegexTrigger("^.", function() M.onText(line) end),
-    tempPromptTrigger(function() forgetAttack() end),
+    tempPromptTrigger(function() M.onPromptLine() end),
   }
   S.handlers = {
     registerAnonymousEventHandler("sysUninstall", M.onUninstall),
@@ -603,9 +715,12 @@ function M.start()
     registerAnonymousEventHandler("gmcp.Char.Name", function() M.onLogin() end),
     registerAnonymousEventHandler("gmcp.Room.Players", function() M.onPlayers() end),
     registerAnonymousEventHandler("gmcp.Room.AddPlayer", function() M.onPlayers() end),
+    registerAnonymousEventHandler("gmcp.Char.Items.List", function() M.onItemsList() end),
+    registerAnonymousEventHandler("gmcp.Char.Items.Add", function() M.onItemsAdd() end),
   }
   -- Whoever was already in the room when the package was installed.
   M.onPlayers()
+  M.onItemsList()
   return true
 end
 
