@@ -131,6 +131,7 @@ the last one to act decides.
   acting: an ally healing you, or your own "You quickly prick <Name> with your
   dirk." A denizen's bite printed after it still counts as the denizen's, but
   only if GMCP listed that denizen in the room and the line names it.
+- A player's pet is a denizen to GMCP, so venom it brings is answered.
 - `hidden` counts the lines it left to you.
 
 This has not been run in a live client. The harness drives it with the lines

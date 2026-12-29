@@ -690,12 +690,43 @@ items("Add", { location = "room", item = { id = "4", name = "a huge rat", attrib
 assert(M.denizenAttack("Hissing with rage, a huge rat swipes a claw across your knees."), "an arrival is added")
 assert(not M.denizenAttack('A huge rat says to you, "Squeak."'), "speech is not an attack")
 items("List", { location = "room", items = {} })
-assert(not M.denizenAttack(SPIDER_BITE), "the next room starts afresh")
+assert(M.denizenAttack(SPIDER_BITE), "GMCP is ahead of the text: the last room's are kept")
+fresh()
+assert(not M.denizenAttack(SPIDER_BITE), "until the prompt")
+
+-- Lines that only look unfinished, and names inside other words.
+items("List", { location = "room", items = {
+  { id = "1", name = "a vampire spider", attrib = "m" }, { id = "2", name = "a rat", attrib = "m" } } })
+for _, ending in ipairs({ " (1.20s)", " 1.20s" }) do
+  fresh()
+  game("Ally waves at you" .. ending, SPIDER_BITE, VENOM_LINE)
+  assert(#SENT == 2, "a stopwatch on an ally's line does not hide the bite after it:" .. ending)
+  fresh()
+  game("Ally waves at you" .. ending, "A vampire spider launches at you" .. ending, "It hurts your arm.", VENOM_LINE)
+  assert(#SENT == 2, "nor is the ally's line read again later:" .. ending)
+end
+fresh()
+game(PLAYER_BITE, "Balance used: 2.53s", "You slash a rat with your sword.", VENOM_LINE)
+assert(#SENT == 0, "your own attack stays your own after an unfinished line")
+for _, text in ipairs({ "Sara rattles your cage.", "It courses through you in a rather alarming way to your heart." }) do
+  assert(not M.denizenAttack(text), "a rat is not in: " .. text)
+end
+assert(M.denizenAttack("Sara rattles as a rat bites you."), "but is found after a word it is only part of")
+fresh()
+for _ = 1, 18 do game("[ ]--[ ]--[ ]--[ ]--") end
+game("Somebody sinks his fangs into", "your body and you wince in pain.", VENOM_LINE)
+assert(#SENT == 0, "a map above a wrapped attack does not push its name out")
+-- GA turned off part way through a session: an attack still ends by itself.
+fresh()
+game(PLAYER_BITE)
+clock = clock + M.LAG_WAIT + 1
+game(VENOM_LINE)
+assert(#SENT == 2, "an attack is not remembered for ever")
 
 -- A slow line: the attack is remembered until its prompt, however late.
 fresh()
 game(PLAYER_BITE)
-clock = clock + 30
+clock = clock + 20
 game(VENOM_LINE)
 assert(#SENT == 0, "lag between the attack and the venom does not send a diagnose")
 -- No prompts marked since login: an old attack stops counting by itself, and
@@ -706,8 +737,8 @@ game(PLAYER_BITE)
 clock = clock + M.STRUCK_WAIT + 0.1
 game(SPIDER_BITE, VENOM_LINE)
 assert(#SENT == 2, "an attack no prompt cleared does not last")
-for _ = 1, 200 do game("[ ]--[ ]--[ ]--[ ]") end
-assert(#M.state.unfinished.text < M.JOIN_MAX, "joined text is limited")
+for _ = 1, 200 do game("[ ]--[ ]--[ ]--[ ]--") end
+assert(#M.state.unfinished.text <= M.JOIN_MAX, "joined text is limited")
 game("Ally looks around at the")
 clock = clock + M.STRUCK_WAIT + 0.1
 game("spider near you.")

@@ -63,7 +63,7 @@ script leaves alone, and runs when balance returns, ahead of the attack.
 Against a player the diagnose can cost more than it tells you: it spends the
 equilibrium a cure may need, and the clear can take a queued cure with it. So
 the line is left alone when a player's attack brought it, unless `hidden pvp
-on` says otherwise. Denizens are still answered. See M.attacker for how the
+on` says otherwise. Denizens are still answered. See M.onText for how the
 two are told apart.
 
   hidden                  what it sends, and how often it has
@@ -125,6 +125,7 @@ M.state = M.state or {
   expired  = 0,     -- looks dropped that way
   players  = {},    -- names GMCP has listed as players, this session
   denizens = {},    -- names GMCP has listed as denizens in this room, lower case
+  departed = nil,   -- the last room's, until a prompt
   struck   = nil,   -- { name, at }: the player's attack in this prompt's text
   prompted = nil,   -- a prompt has been marked since login
   unfinished = nil, -- { text, at }: a wrapped line waiting for the rest of its sentence
@@ -235,16 +236,19 @@ end
 -- --------------------------------------------------------------- whose venom
 
 -- How long an attack line is believed in a profile where no prompt has been
--- marked since login (GA forced off). Where they are, only the prompt ends it:
--- on a slow line the venom can arrive well after the attack.
+-- marked since login (GA forced off).
 M.STRUCK_WAIT = 1
+-- And where they have been: the prompt ends it, and this only covers GA being
+-- turned off part way. Long, since on a slow line the venom can arrive well
+-- after the attack.
+M.LAG_WAIT = 30
 -- The most text a wrapped sentence is joined into. The longest attack captured
 -- is well under half of it; maps and status rows, which never end a sentence,
 -- would otherwise pile up where no prompt clears them.
 M.JOIN_MAX = 400
 
 local function current(at)
-  return S.prompted or M.now() - at <= M.STRUCK_WAIT
+  return M.now() - at <= (S.prompted and M.LAG_WAIT or M.STRUCK_WAIT)
 end
 
 --- Remember the players GMCP names. Room.Players is a list of { name = ... }
@@ -270,8 +274,9 @@ end
 
 --- The denizens in the room, from GMCP Char.Items: `m` in an item's attrib
 --- marks one. The same frames carry inventory and containers, so the location
---- is checked. None is dropped until the next room's list, since a denizen's
---- last bite can be printed after GMCP has taken it away.
+--- is checked. None is dropped when GMCP takes it away, and the last room's
+--- are kept until a prompt, since GMCP is read ahead of the text it came with:
+--- a bite can be printed after the frame that says you have left.
 local function addDenizen(item)
   if type(item) == "table" and type(item.name) == "string" and item.name ~= ""
      and tostring(item.attrib or ""):find("m", 1, true) then
@@ -289,7 +294,7 @@ end
 function M.onItemsList()
   local frame = roomFrame("List")
   if not frame then return end
-  S.denizens = {}
+  S.departed, S.denizens = S.denizens, {}
   for _, item in ipairs(type(frame.items) == "table" and frame.items or {}) do
     addDenizen(item)
   end
@@ -307,11 +312,18 @@ function M.denizenAttack(text)
   if text:find('"', 1, true) then return false end
   text = text:lower():gsub("%s+", " ")
   if text:find("^ ?you%f[%A]") then return false end
-  for name in pairs(S.denizens or {}) do
-    local _, stop = text:find(name, 1, true)
-    if stop and (text:find("%f[%a]you%f[%A]", stop + 1)
-                 or text:find("%f[%a]your%f[%A]", stop + 1)) then
-      return true
+  for _, names in ipairs({ S.denizens or {}, S.departed or {} }) do
+    for name in pairs(names) do
+      local from, stop = text:find(name, 1, true)
+      -- Whole words only: "a rat" is not in "Sara rattles your cage."
+      while from and (text:sub(from - 1, from - 1):find("%a")
+                      or text:sub(stop + 1, stop + 1):find("%a")) do
+        from, stop = text:find(name, from + 1, true)
+      end
+      if from and (text:find("%f[%a]you%f[%A]", stop + 1)
+                   or text:find("%f[%a]your%f[%A]", stop + 1)) then
+        return true
+      end
     end
   end
   return false
@@ -331,30 +343,49 @@ function M.attacker(text)
   return nil
 end
 
---- Every line of game text, while `pvp` is off. With the game's own wrapping
---- on (CONFIG SCREENWIDTH) a long attack arrives as several lines, the name on
---- one and "you" on the next, so a line that does not end its sentence is
---- joined to the one after it.
+--- Who a line shows acting on you: "player", "denizen" or nil, and the
+--- player's name.
+local function actor(text)
+  local name = M.attacker(text)
+  if name then return "player", name end
+  return M.denizenAttack(text) and "denizen" or nil
+end
+
+--- Every line of game text, while `pvp` is off. The last one to act on you
+--- before the venom line is the one that brought it, so a denizen's bite
+--- takes the place of an ally's line above it.
+---
+--- With the game's own wrapping on (CONFIG SCREENWIDTH) a long attack arrives
+--- as several lines, the name on one and "you" on the next. So a line that
+--- names nobody acting on you is read again joined to the unfinished one
+--- before it. A line on its own comes first: another package can append text
+--- after a full stop, and then the line only looks unfinished. For the same
+--- reason a closing bracket ends a line, and "You" always starts one.
 function M.onText(text)
   if M.config.pvp or type(text) ~= "string" then return end
+  local who, name = actor(text)
   local part = S.unfinished
-  if part and current(part.at) and #part.text + #text < M.JOIN_MAX then
-    text = part.text .. " " .. text
+  if not who and part and current(part.at) and not text:find("^%s*You%f[%A]") then
+    text = (part.text .. " " .. text):sub(-M.JOIN_MAX)
+    who, name = actor(text)
   end
-  S.unfinished = not text:find("[%.!%?\"]%s*$") and { text = text, at = M.now() } or nil
-  local name = M.attacker(text)
-  if name then
+  if who == "player" then
     S.struck = { name = name, at = M.now() }
-  elseif S.struck and M.denizenAttack(text) then
-    -- The last one to act before the venom line is the one that brought it, so
-    -- an ally's line above a denizen's bite does not hide the bite.
+  elseif who == "denizen" then
     S.struck = nil
   end
+  S.unfinished = not who and not text:find("[%.!%?\"%)%]]%s*$")
+                 and { text = text, at = M.now() } or nil
 end
 
 --- A prompt ends the text an attack and its venom line share.
 local function forgetAttack()
   S.struck, S.unfinished = nil, nil
+end
+
+function M.onPromptLine()
+  S.prompted, S.departed = true, nil
+  forgetAttack()
 end
 
 --- Whether the last attack on you since the prompt was a player's. The attack
@@ -673,7 +704,7 @@ function M.start()
     tempRegexTrigger(M.PATTERN, function() M.onLine(line) end),
     tempRegexTrigger(M.BLEED_PATTERN, function() M.onBleed(matches[2]) end),
     tempRegexTrigger("^.", function() M.onText(line) end),
-    tempPromptTrigger(function() S.prompted = true; forgetAttack() end),
+    tempPromptTrigger(function() M.onPromptLine() end),
   }
   S.handlers = {
     registerAnonymousEventHandler("sysUninstall", M.onUninstall),
